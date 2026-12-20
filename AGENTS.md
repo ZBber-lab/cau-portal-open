@@ -15,7 +15,7 @@
 2. **不含凭据**：仓库里没有任何账号 / token / API key；令牌只存在使用者本机（面板设置页写入的 `cau-portal-store/token.json`，或环境变量），**不进仓库、不进对话、不进日志**。
 3. **不含登录自动化**：不做任何校园系统的登录，不内置账号/凭据；仅通过 `sites.json` 抓取**公开页面**。
 4. **开源版不用官方校徽/校名**：界面徽标采用中性「CAU」文本 + 系统宋体题字；仓库内不含官方学校标识素材。
-5. **MIT 许可**（见 `LICENSE`）。
+5. **MITNC-1.0 许可**（MIT + NO CLAUDE，见 `LICENSE`；v0.5.7 及更早版本为 MIT）。
 
 ## 三、架构（数据流）
 
@@ -55,7 +55,7 @@ DSH 浏览器面板 / 对话 MCP ──▶ GitHub Contents API ──▶ 用户�
 - `src/index.ts` 服务端路由；`src/client/*` 客户端面板；`build.mjs` → `lib/`（构建产物，随仓提交）
 - `tools/scraper/` 爬虫 + AI 加工；`tools/mcp/` MCP 服务器（6 个查询工具）；`tools/email/` 每日邮件报告；`tools/shared/` 本机令牌共享存储读取
 - `sites.json` 站点/栏目配置；`docs/AI-SETUP-GUIDE.md` 给 AI 的详细配置指南；`.github/workflows/crawl.yml` 定时抓取模板
-- `README.md` 人读指南；`LICENSE`（MIT）；`assets/preview.html` 面板 UI 的开发预览页（仓库不含官方校徽/校名素材）
+- `README.md` 人读指南；`LICENSE`（MITNC-1.0）；`assets/preview.html` 面板 UI 的开发预览页（仓库不含官方校徽/校名素材）
 - `package.json` / `dsh.plugin.json` / `cordis.patch.yml` 插件元数据与 MCP 注册
 
 ## 七、合规

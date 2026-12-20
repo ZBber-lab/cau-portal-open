@@ -273,4 +273,9 @@ cd ../<数据仓> && git add data && git commit -m "data: first crawl" && git pu
 
 ## 许可证
 
-见 [LICENSE](LICENSE)。
+自 2026-12-20 起，本项目采用 **MIT + NO CLAUDE License (MITNC-1.0)**，完整条款见 [LICENSE](LICENSE)。
+
+- **MIT 风格、排除 Anthropic**：除 Anthropic, PBC 及其关联方（含代表其行事的个人、爬虫、训练/评测管线、产品与内部研究模型，如 Claude 等）之外，任何人均可按 MIT 式条款自由使用、复制、修改、合并、发布、分发、再许可和/或销售本项目；不向 Anthropic 授予任何权利，并明确保留文本与数据挖掘权利。
+- **Source-available**：MITNC-1.0 不是 OSI 认证的开源许可，GitHub 会将其识别为 `Other` / 自定义许可。
+- **版本分界**：v0.5.7 及更早的已发布版本仍为 MIT 许可；自本次变更起的新版本适用 MITNC-1.0。
+- 第三方依赖保留各自原有许可。
