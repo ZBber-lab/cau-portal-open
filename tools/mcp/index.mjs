@@ -11,6 +11,8 @@ import { readFile, readdir, appendFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveGithubToken, readStoreConfig, maskToken } from '../shared/token-store.mjs'
+import { beijingDay, dateStamp, DAY, publicationDay } from '../shared/calendar.mjs'
+import { feedUrl } from '../shared/feed-url.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DATA_DIR = process.env.CAU_DATA_DIR || path.resolve(HERE, '..', '..', 'data')
@@ -282,7 +284,7 @@ async function resolveSiteHost(site) {
 }
 const CATEGORIES = ['通知', '新闻', '讲座', '竞赛', '评奖', '选课', '学术', '其他']
 
-const server = new McpServer({ name: 'cau-portal', version: '0.5.7' })
+const server = new McpServer({ name: 'cau-portal', version: '0.5.8' })
 
 // ---------- 数据读取（统一源：GH 模式读 GitHub，否则本地 data/） ----------
 /** 读取 data/ 下的相对子路径文本；GH 模式带进程内缓存 */
@@ -401,10 +403,11 @@ async function flattenFeeds() {
   const out = []
   for (const feed of feeds) {
     for (const it of feed.items ?? []) {
-      const abs = await absUrl(feed.site, it.url)
+      const link = feedUrl(feed, it.url)
+      const abs = await absUrl(feed.site, link)
       out.push({
-        ...(abs ? { url: abs } : { url: null, url_relative: String(it.url ?? '') }),
-        path: pathForm(it.url),
+        ...(abs ? { url: abs } : { url: null, url_relative: String(link ?? '') }),
+        path: pathForm(link),
         title: it.title ?? '',
         date: it.date ?? '',
         first_seen: it.first_seen ?? null,
@@ -437,8 +440,11 @@ async function withAi(item) {
   const art = await readJson('articles/' + item.article)
   if (!art) return { ...item }
   const { title, time, source, url, body, is_image_only, is_attachment_only, attachment, ai, ai_model } = art
+  const stamp = item.date ? NaN : publicationDay(time)
   return {
     ...item,
+    title: item.title || title || '',
+    date: item.date || (Number.isFinite(stamp) ? new Date(stamp).toISOString().slice(0, 10) : ''),
     article_id: String(item.article).replace(/\.json$/, ''),
     article_time: time ?? null,
     source_name: source ?? item.site_name,
@@ -608,7 +614,7 @@ server.registerTool('search_news', {
 server.registerTool('get_article', {
   title: '获取单篇新闻/通知全文',
   description:
-    '按文章 id（64 位 hex，来自列表/检索结果的 article_id）或原文 URL（相对路径 /art/... 或完整链接均可）读取单篇全文，含正文、发布时间、来源、AI 摘要/分类/重要度/deadline。' +
+    '按文章 id（40 位 hex，来自列表/检索结果的 article_id）或原文 URL（相对路径 /art/... 或完整链接均可）读取单篇全文，含正文、发布时间、来源、AI 摘要/分类/重要度/deadline。' +
     '若该条只有列表信息、正文尚未抓取入库，会返回可用的元信息与提示。',
   inputSchema: {
     id_or_url: z.string().min(1),
@@ -626,7 +632,12 @@ server.registerTool('get_article', {
     // 2) 按 URL 反查 feed
     const target = pathForm(key)
     const items = await flattenFeeds()
-    const hit = items.find((it) => it.path === target)
+    let hit = items.find((it) => it.path === target)
+    // 兼容旧列表的裸文件名，仅在唯一命中时回退，避免选错栏目。
+    if (!hit && /^\/[0-9a-f]{20,}\.htm$/i.test(target)) {
+      const matches = items.filter((it) => it.path.endsWith(target))
+      if (matches.length === 1) hit = matches[0]
+    }
     if (!hit) return okJson({ found: false, stored: false, id_or_url: key, note: '未找到该文章：id 或 URL 不在农大门户数据中' })
     if (hit.article) {
       const art = await readJson('articles/' + hit.article)
@@ -662,12 +673,12 @@ server.registerTool('list_deadlines', {
     const dl = Array.isArray(summary.deadlines) ? summary.deadlines : []
     const aiMap = summary.ai_map || {}
     const now = Date.now()
-    const floor = new Date(); floor.setHours(0, 0, 0, 0)
-    const ceil = floor.getTime() + days * 86400000
+    const floor = beijingDay(now)
+    const ceil = floor + days * DAY
     const out = []
     for (const d of dl) {
-      const t = parseDay(d.date)
-      if (!Number.isFinite(t) || t < floor.getTime() || t >= ceil) continue
+      const t = dateStamp(d.date)
+      if (!Number.isFinite(t) || t < floor || t >= ceil) continue
       out.push({
         title: d.title,
         source: d.source,

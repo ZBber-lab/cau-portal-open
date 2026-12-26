@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolveApiKey, enrichArticle, costOf, logUsage } from './ai.mjs';
 import { sleep } from './fetch.mjs';
-import { writeIndex, writeSummary } from './crawl.mjs';
+import { writeAggregates } from './crawl.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const arg = (n, d) => {
@@ -76,8 +76,7 @@ async function main() {
     await sleep(400);
   }
   console.log(`[done ] 成功 ${done}/${candidates.length}，本次花费 ≈ ${cost.toFixed(4)} 元`);
-  writeIndex(dataDir);
-  writeSummary(dataDir);
+  writeAggregates(dataDir);
   console.log(`[out  ] ${dataDir}（index.json + summary.json 已刷新）`);
 }
 

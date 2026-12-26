@@ -67,6 +67,21 @@ export async function fetchText(url, { referer = null, timeoutMs = 30000, retrie
   // 失败信息带上底层原因（ETIMEDOUT / ECONNRESET / EAI_AGAIN …）与尝试次数 —— 只看
   // 「TypeError: fetch failed」分不清是超时、被重置还是 DNS 挂了（Actions 日志实测）
   const cause = lastErr?.cause;
-  const detail = cause?.code || cause?.message || '';
-  return { ok: false, error: `${lastErr?.name}: ${lastErr?.message}${detail ? ` (${detail})` : ''}，已尝试 ${retries + 1} 次` };
+  const code = cause?.code || (lastErr?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK');
+  return { ok: false, code, error: `${code}，已尝试 ${retries + 1} 次` };
+}
+
+// 每轮独立。某站已耗尽重试时，后续列表仍逐栏尝试，但缩短等待。
+// 收到 HTTP 响应即恢复常规策略；403/429 等不追加重试。
+export function createListFetcher(request = fetchText) {
+  const offline = new Set();
+  return async (url, options) => {
+    const host = new URL(url).origin;
+    const res = await request(url, offline.has(host)
+      ? { ...options, retries: 1, timeoutMs: 10000 }
+      : options);
+    if (res.code) offline.add(host);
+    else offline.delete(host);
+    return res;
+  };
 }

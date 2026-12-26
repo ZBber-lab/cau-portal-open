@@ -8,12 +8,14 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { fetchText, sleep, absUrl } from './fetch.mjs';
+import { fetchText, createListFetcher, sleep, absUrl } from './fetch.mjs';
 import { parseListPage, parseDataproxy } from './parse-list.mjs';
 import { parseArticle } from './parse-article.mjs';
 import { parseNewsListPage, parseNewsArticle } from './parse-news.mjs';
 import { parseSudyList, parseSudyArticle } from './parse-sudy.mjs';
 import { pruneData } from './prune.mjs';
+import { beijingDay, dateStamp, publicationDay } from '../shared/calendar.mjs';
+import { feedUrl } from '../shared/feed-url.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const arg = (name, def) => {
@@ -72,7 +74,7 @@ const pathForm = (u) => {
 };
 
 /** 全库聚合索引 data/index.json（面板/MCP 的入口） */
-export function writeIndex(dataDir) {
+export function writeIndex(dataDir, today = beijingDay()) {
   const feedsDir = `${dataDir}/feed`;
   const sites = new Map();
   let totalItems = 0;
@@ -100,7 +102,6 @@ export function writeIndex(dataDir) {
   let imageOnly = 0;
   let attachmentOnly = 0;
   let upcoming = 0;
-  const today = Date.now();
   if (existsSync(artsDir)) {
     for (const f of readdirSync(artsDir)) {
       if (!f.endsWith('.json')) continue;
@@ -112,7 +113,7 @@ export function writeIndex(dataDir) {
       if (a.ai) {
         withAi++;
         const d = a.ai.deadline?.date;
-        if (d && Date.parse(d) >= today) upcoming++;
+        if (dateStamp(d) >= today) upcoming++;
       }
     }
   }
@@ -139,7 +140,7 @@ export function writeIndex(dataDir) {
  *   - important：AI 标记重要（高/中）且近 7 天的新条目（按发布时间降序；时间无法解析的重要条目保留）
  *   - ai_map：article_id → AI 元数据映射（供列表行/搜索显示摘要徽章，免逐篇读文章文件）
  */
-export function writeSummary(dataDir) {
+export function writeSummary(dataDir, today = beijingDay()) {
   const feedsDir = `${dataDir}/feed`;
   const artsDir = `${dataDir}/articles`;
   // feed 条目 URL（相对路径归一）→ 站点/栏目上下文；另建 basename 索引兜底
@@ -153,7 +154,7 @@ export function writeSummary(dataDir) {
       try { j = JSON.parse(readFileSync(`${feedsDir}/${f}`, 'utf8')); } catch { continue; }
       for (const it of j.items ?? []) {
         if (!it.url) continue;
-        const k = pathForm(it.url);
+        const k = pathForm(feedUrl(j, it.url));
         const ctx = {
           site: j.site ?? '',
           site_name: j.site_name ?? j.site ?? '',
@@ -169,9 +170,6 @@ export function writeSummary(dataDir) {
   const deadlines = [];
   const important = [];
   const aiMap = {};
-  const dayStart = new Date();
-  dayStart.setHours(0, 0, 0, 0);
-  const today = dayStart.getTime();
   const WEEK = 7 * 86400000;
   /** 临期豁免窗口（见下方 dueSoon）：截止日期在这天内、尚未过期 → 即使发布超 7 天也留在要闻 */
   const DUE_SOON = 14 * 86400000;
@@ -192,7 +190,8 @@ export function writeSummary(dataDir) {
       };
       const aPath = pathForm(a.url);
       const ctx = urlCtx.get(aPath) ?? baseCtx.get(aPath.split('/').pop() ?? '') ?? {};
-      if (deadline?.date && Date.parse(deadline.date) >= today) {
+      const dlTs = dateStamp(deadline?.date);
+      if (dlTs >= today) {
         deadlines.push({
           item: deadline.item ?? '',
           date: deadline.date,
@@ -211,7 +210,6 @@ export function writeSummary(dataDir) {
       // 临期豁免（2026-09-22）：高/中重要 **且截止日期还没过**（14 天内）的条目，
       // 不因「发布超 7 天」退出要闻 —— 否则「还来得及办」的重要通知会在截止前反而消失
       // （实测：四六级报名通知 09-14 发布、09-28 截止，09-22 就掉出了要闻）。
-      const dlTs = deadline?.date ? Date.parse(deadline.date) : NaN;
       const dueSoon = Number.isFinite(dlTs) && dlTs >= today && dlTs - today <= DUE_SOON;
       if (isImportant && (recent || dueSoon)) {
         important.push({
@@ -256,6 +254,13 @@ export function writeSummary(dataDir) {
   writeFileSync(`${dataDir}/summary.json`, JSON.stringify(summary, null, 2));
 }
 
+// 跨午夜时，两份统计仍用同一个自然日。
+export function writeAggregates(dataDir) {
+  const today = beijingDay();
+  writeIndex(dataDir, today);
+  writeSummary(dataDir, today);
+}
+
 /** 校新闻网栏目爬取（自研 CMS：index.htm/indexN.htm 翻页 + hash 链接文章） */
 async function crawlNewsColumn(site, column, opts) {
   const base = site.baseUrl.replace(/\/+$/, '');
@@ -267,17 +272,22 @@ async function crawlNewsColumn(site, column, opts) {
   for (let p = 0; p < pages; p++) {
     const pageUrl = `${base}/${column.path}/${p === 0 ? 'index.htm' : `index${p}.htm`}`;
     if (p > 0) await sleep(opts.delay);
-    const r = await fetchText(pageUrl, { referer: `${base}/${column.path}/index.htm` });
+    const r = await opts.fetchList(pageUrl, { referer: `${base}/${column.path}/index.htm` });
     if (!r.ok) {
       if (p === 0) { out.errors.push(`列表页失败: ${r.status ?? r.error}`); return out; }
       out.errors.push(`翻页 ${p} 失败: ${r.status ?? r.error}`);
       break;
     }
     const its = parseNewsListPage(r.text);
-    if (its.length === 0 && p > 0) break; // 到末页
+    if (!its.length) {
+      const blocked = blockedReason(r.text);
+      if (blocked || p === 0) out.errors.push(blocked || '首页未识别到新闻条目');
+      break;
+    }
     for (const it of its) if (it.url) all.set(it.url, it);
   }
   out.items = all.size;
+  if (!out.items) return out;
 
   // 2) 详情抓取（最新前 N 条，已缓存跳过）
   const items = [...all.values()];
@@ -311,6 +321,23 @@ async function crawlNewsColumn(site, column, opts) {
     it.article = hasArticle ? artFile : prevByUrl.get(it.url)?.article ?? null;
   }
   const merged = mergeFeedItems(items, prevItems, runTs);
+  // 沿用裸文件名作去重键。只在列表成功时用已存详情补缺，不重抓、不改文章。
+  let datesChanged = false;
+  for (const row of merged.items) {
+    if ((row.title && row.date) || !/^[0-9a-f]{40}\.json$/.test(row.article)) continue;
+    try {
+      const article = JSON.parse(readFileSync(`${articlesDir}/${row.article}`, 'utf8'));
+      const stamp = publicationDay(article.time);
+      if (!row.date && Number.isFinite(stamp)) {
+        row.date = new Date(stamp).toISOString().slice(0, 10);
+        datesChanged = true;
+      }
+      if (!row.title && article.title) row.title = article.title;
+    } catch {
+      out.warns.push('新闻详情缺失或格式错误，保留原列表项');
+    }
+  }
+  if (datesChanged) merged.items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   out.new_items = merged.newCount;
   const feed = {
     site: site.id,
@@ -357,7 +384,7 @@ async function crawlSudyColumn(site, column, opts) {
   for (let p = 1; p <= pages; p++) {
     const pageUrl = p === 1 ? `${base}/${column.id}/list.htm` : `${base}/${column.id}/list${p}.htm`;
     if (p > 1) await sleep(opts.delay);
-    const r = await fetchText(pageUrl, { referer: `${base}/` });
+    const r = await opts.fetchList(pageUrl, { referer: `${base}/` });
     if (!r.ok) {
       out.errors.push(`列表页 ${p} 失败: ${r.status ?? r.error}`);
       break;
@@ -370,13 +397,14 @@ async function crawlSudyColumn(site, column, opts) {
     const parsed = parseSudyList(r.text, r.finalUrl || pageUrl);
     if (p === 1) maxPage = Math.max(1, Math.min(parsed.maxPage || 1, pages));
     if (!parsed.items.length) {
-      if (p === 1) out.warns.push('列表页未认出条目（可能改版）');
+      if (p === 1) out.errors.push('列表页未认出条目（可能改版）');
       break;
     }
     for (const it of parsed.items) if (!all.has(it.url)) all.set(it.url, it);
     if (p >= maxPage) break;
   }
   out.items = all.size;
+  if (!out.items) return out;
 
   const articlesDir = `${opts.dataDir}/articles`;
   const feedPath = `${opts.dataDir}/feed/${site.id}__${column.key}.json`;
@@ -431,7 +459,7 @@ async function crawlSudyColumn(site, column, opts) {
   return out;
 }
 
-async function crawlColumn(site, column, opts) {
+export async function crawlColumn(site, column, opts) {
   if (site.cms === 'news-custom') return crawlNewsColumn(site, column, opts);
   if (site.cms === 'sudy') return crawlSudyColumn(site, column, opts);
   const base = site.baseUrl.replace(/\/+$/, '');
@@ -439,14 +467,14 @@ async function crawlColumn(site, column, opts) {
   const out = { site: site.id, column: column.key, items: 0, articles: 0, errors: [], warns: [] };
 
   // 1) 静态首页 → 分页参数
-  const first = await fetchText(colUrl, { referer: `${base}/` });
+  const first = await opts.fetchList(colUrl, { referer: `${base}/` });
   if (!first.ok) {
     out.errors.push(`列表页失败: ${first.status ?? first.error}`);
     return out;
   }
   const params = parseListPage(first.text);
   if (!params.unitid || !params.webid) {
-    out.errors.push('参数提取失败（unitid/webid）');
+    out.errors.push(blockedReason(first.text) || '参数提取失败（unitid/webid）');
     return out;
   }
 
@@ -464,7 +492,7 @@ async function crawlColumn(site, column, opts) {
     add(params.items);
   }
   if (Number(opts.pages) > 1) {
-    const p1 = await fetchText(dataproxyUrl(base, 1, column.id, params.unitid, params.webid, site.name), { referer: colUrl });
+    const p1 = await opts.fetchList(dataproxyUrl(base, 1, column.id, params.unitid, params.webid, site.name), { referer: colUrl });
     if (p1.ok) {
       const d1 = parseDataproxy(p1.text);
       totalRecord = d1.totalRecord || totalRecord;
@@ -473,15 +501,16 @@ async function crawlColumn(site, column, opts) {
       const maxPage = Math.min(totalPage || Number(opts.pages), Number(opts.pages));
       for (let p = 2; p <= maxPage; p++) {
         await sleep(opts.delay);
-        const r = await fetchText(dataproxyUrl(base, p, column.id, params.unitid, params.webid, site.name), { referer: colUrl });
+        const r = await opts.fetchList(dataproxyUrl(base, p, column.id, params.unitid, params.webid, site.name), { referer: colUrl });
         if (r.ok) add(parseDataproxy(r.text).items);
         else out.errors.push(`分页 ${p}/${maxPage} 失败: ${r.status ?? r.error}`);
       }
-    } else if (!params.inlineXml) {
-      out.errors.push(`dataproxy 首页失败(${p1.status ?? p1.error})，退回静态首页 ${params.items.length} 条`);
+    } else {
+      out.errors.push(`dataproxy 首页失败(${p1.status ?? p1.error})，使用已有首页 ${all.size} 条`);
     }
   }
   out.items = all.size;
+  if (!out.items) { out.errors.push('列表未识别到条目'); return out; }
 
   // 3) 详情抓取（最新前 N 条，已缓存跳过）+ 增量合并
   const items = [...all.values()];
@@ -535,7 +564,9 @@ async function main() {
   // --sites 可指向「候选配置」文件：接入新站点前先拿它空跑验证，不动正式 sites.json
   const sitesPath = arg('sites', `${ROOT}/sites.json`);
   const cfg = JSON.parse(readFileSync(sitesPath, 'utf-8'));
+  const health = { ok: 0, partial: 0, failed: 0 };
   const opts = {
+    fetchList: createListFetcher(),
     pages: Number(arg('pages', 1)),
     articles: Number(arg('articles', 0)),
     delay: Number(arg('delay', 600)),
@@ -555,11 +586,22 @@ async function main() {
     for (const col of cols) {
       console.log(`[crawl] ${site.id} → ${col.name}(${col.id ?? col.key})`);
       const r = await crawlColumn(site, col, opts);
+      const status = !r.items ? 'failed' : r.errors.length ? 'partial' : 'ok';
+      health[status]++;
+      if (status !== 'ok') {
+        const label = status === 'failed' ? '列表失败，保留原抓取时间' : '部分页面失败';
+        // Actions 注解只带可诊断的失败类别，不放详情链接和站点响应。
+        const reason = status === 'failed' ? r.errors[0] : '';
+        const message = [site.id + '/' + col.key, label, reason].filter(Boolean).join(' ')
+          .replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+        console.warn((process.env.GITHUB_ACTIONS ? '::warning::' : '[warn ] ') + message);
+      }
       console.log(`[done ] 条目 ${r.items}（新 ${r.new_items ?? r.items}）| 详情 ${r.articles} | 错误 ${r.errors.length} | 警告 ${r.warns.length}`);
       for (const e of r.errors.slice(0, 5)) console.log(`        ! ${e}`);
       for (const w of r.warns.slice(0, 3)) console.log(`        ~ ${w}`);
     }
   }
+  console.log('[health]', JSON.stringify(health));
   // 数据管理：执行面板「数据管理」提交的删除清单（prune-request.json；无清单不删，不自动按时间窗清理）
   try {
     const pruned = pruneData(opts.dataDir, { mode: 'request' });
@@ -568,8 +610,7 @@ async function main() {
   } catch (e) {
     console.log(`[prune] 删除清单处理跳过（不影响抓取）：${e?.message ?? e}`);
   }
-  writeIndex(opts.dataDir);
-  writeSummary(opts.dataDir);
+  writeAggregates(opts.dataDir);
   console.log(`[out  ] ${opts.dataDir}（index.json + summary.json 已刷新）`);
 }
 

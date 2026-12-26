@@ -263,6 +263,7 @@ export function CauPanel(props: {
   })
   /** 云端数据最后更新时间（原始 ISO，渲染时才换算新鲜度） */
   const [metaIso, setMetaIso] = useState('')
+  const [lagging, setLagging] = useState<string[]>([])
   /** 门户（统一门户）同步时间：这条线由**本机**每 6h 抓，跟 Actions 无关，必须单独看（2026-09-22 加） */
   const [portalIso, setPortalIso] = useState('')
   /** 每分钟自增：面板可能开很久，新鲜度要跟着时间走 */
@@ -284,12 +285,22 @@ export function CauPanel(props: {
     const token = activeTokenValues()[0]
     if (!token) {
       setMetaIso('')
+      setLagging([])
       setPortalIso('')
       setUnread(0)
       return
     }
     const b = await loadBundle(token)
     setMetaIso(b.summary?.last_updated || b.index?.last_updated || '')
+    // 与本轮索引比较，避免夜间停抓时把全部栏目都算作失败。
+    const run = Date.parse(b.index?.last_updated)
+    const late: string[] = []
+    for (const site of b.index?.sites || []) {
+      for (const col of site.columns || []) {
+        if (run - Date.parse(col.fetched_at) > 4 * 3600000) late.push((site.name || site.id) + ' · ' + (col.name || col.key))
+      }
+    }
+    setLagging(late)
     setPortalIso(b.summary?.portal?.fetched_at || '')
     const readSet = loadReadSet()
     setUnread(unreadCandidates(b.summary).filter((it: any) => !readSet.includes(it.article_id || it.url)).length)
@@ -406,12 +417,13 @@ export function CauPanel(props: {
     if (Number.isNaN(t)) return null
     return Math.max(0, (nowTs - t) / 3600000)
   })()
-  const stale = ageH == null ? '' : ageH > 24 ? 'bad' : ageH > 4 ? 'warn' : ''
+  const stale = ageH == null ? '' : ageH > 24 ? 'bad' : (ageH > 4 || lagging.length > 0) ? 'warn' : ''
   const ageText = ageH == null || ageH < 1 ? '' : ageH < 48 ? ` · 已 ${Math.floor(ageH)} 小时` : ` · 已 ${Math.floor(ageH / 24)} 天`
   const footTitle = !metaIso
     ? '尚未获取到云端数据'
     : `云端数据最后更新：${metaIso}` +
-      (stale ? `（已超过 ${stale === 'bad' ? '24 小时' : '4 小时'}，可能上一轮抓取失败或定时任务没触发）` : '')
+      (ageH != null && ageH > 4 ? `（已超过 ${stale === 'bad' ? '24 小时' : '4 小时'}，可能上一轮抓取失败或定时任务没触发）` : '') +
+      (lagging.length ? '\n以下栏目比索引落后超过 4 小时\n' + lagging.join('\n') : '')
 
   /** 门户同步新鲜度（2026-09-22）：统一门户数据由本机每 6h 抓一次；>12h 黄、>24h 红。
    *  为什么单独看它：Actions 侧照旧在更新 index.json，门户断档时面板完全看不出来，
@@ -490,7 +502,7 @@ export function CauPanel(props: {
       <div className="dsh-cau_panelFoot">
         <span className="dsh-cau_footDot" data-on={metaIso ? '1' : '0'} data-stale={stale || undefined} />
         <span className="dsh-cau_footText" data-stale={stale || undefined} title={footTitle}>
-          云端更新于 {metaTime || '—'}{ageText} · 未读 {unread}
+          {lagging.length ? `${lagging.length} 栏滞后 · ` : ''}云端更新于 {metaTime || '—'}{ageText} · 未读 {unread}
         </span>
         <span className="dsh-cau_footPortal" data-stale={portalStale || undefined} title={portalTitle}>
           门户 {portalTime || '—'}

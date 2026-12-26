@@ -1,21 +1,21 @@
 // 校新闻网（自研 CMS）解析：列表（hash 链接 + day/month/title/summary 结构）与文章（id=articleDiv 容器）
 import { stripTags } from './text.mjs';
+import { publicationDay } from '../shared/calendar.mjs';
 
 /** 列表页：/index.htm 与 /indexN.htm 通用 */
 export function parseNewsListPage(html) {
   const items = [];
-  for (const m of html.matchAll(/<a[^>]+href="([0-9a-f]{20,}\.htm)"[^>]*>([\s\S]*?)<\/a>/gi)) {
-    const block = m[2];
-    const day = (block.match(/class="day[^"]*">\s*([^<]+)/i) || [])[1]?.trim();
-    const month = (block.match(/class="month[^"]*">\s*([^<]+)/i) || [])[1]?.trim();
-    const title =
-      (block.match(/class="title[^"]*">([\s\S]*?)<\/div>/i) || [])[1]
-        ?.replace(/<[^>]+>/g, '')
-        .replace(/\s+/g, ' ')
-        .trim() || null;
-    // "2026.08" + "05" → "2026-08-05"
-    const date = month && day ? `${month.replace(/\./g, '-')}-${String(day).padStart(2, '0')}` : null;
-    items.push({ url: m[1], title, date });
+  for (const m of html.matchAll(/<a\b([^>]*?\bhref\s*=\s*["'](?:\.\/)?([0-9a-f]{20,}\.htm)["'][^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const [, attrs, url, block] = m;
+    const day = block.match(/class=["']day[^"']*["']>\s*(\d{1,2})/i)?.[1];
+    const month = block.match(/class=["']month[^"']*["']>\s*(\d{4}[.-]\d{1,2})/i)?.[1];
+    const titleBlock = block.match(/class=["']title[^"']*["']>([\s\S]*?)<\/(?:div|span|h[1-6]|p)>/i)?.[1];
+    const titleAttr = attrs.match(/\btitle\s*=\s*(["'])(.*?)\1/i)?.[2];
+    const title = stripTags(titleBlock || titleAttr || '').replace(/\s+/g, ' ').trim() || null;
+    const raw = day && month ? month + '-' + day : attrs.match(/\bdata-(?:date|time)=["']([^"']+)/i)?.[1];
+    const stamp = publicationDay(raw);
+    const date = Number.isFinite(stamp) ? new Date(stamp).toISOString().slice(0, 10) : null;
+    items.push({ url, title, date });
   }
   return items;
 }

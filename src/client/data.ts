@@ -803,16 +803,15 @@ export function readFollowCache(id: string): any | null {
 // 用户手动决定某条待办是「保留(驻留)」还是「归档」；不同人关注不同
 
 /**
- * 剩余天数（以本地今天 0 点为基准，整天对齐）；非法/无法解析日期返回 NaN。
- * 全项目唯一实现：首页我的事项/今日要览与待办中心共用同一口径。
+ * 校园待办按北京时间自然日计算，和抓取汇总、MCP 一致。
  */
 export function daysLeft(date: string): number {
-  if (!/^\d{4}-\d{1,2}-\d{1,2}/.test(String(date || ''))) return Number.NaN
-  const d = Date.parse(date)
-  if (!Number.isFinite(d)) return Number.NaN
-  const day0 = new Date()
-  day0.setHours(0, 0, 0, 0)
-  return Math.round((d - day0.getTime()) / 86400000)
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(date)
+  if (!m) return Number.NaN
+  const day = [m[1], m[2].padStart(2, '0'), m[3].padStart(2, '0')].join('-')
+  const d = Date.parse(day)
+  if (!Number.isFinite(d) || new Date(d).toISOString().slice(0, 10) !== day) return Number.NaN
+  return d / 86400000 - Math.floor((Date.now() + 8 * 3600000) / 86400000)
 }
 
 export type DeadlineOp = 'pin' | 'archive' | null

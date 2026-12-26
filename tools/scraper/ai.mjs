@@ -4,13 +4,12 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleep } from './fetch.mjs';
+import { validateAiResult } from '../shared/ai-result.mjs';
+export { CATEGORIES, IMPORTANCE, validateAiResult } from '../shared/ai-result.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const PRICES = JSON.parse(readFileSync(join(HERE, 'price.json'), 'utf-8'));
-
-export const CATEGORIES = ['通知', '新闻', '讲座', '竞赛', '评奖', '选课', '学术', '其他'];
-export const IMPORTANCE = ['低', '中', '高'];
 
 // ---- API key 解析：env → tools/scraper/.env → ~/.dsh/.credentials.yaml（复用 DSH 的 key） ----
 export function resolveApiKey() {
@@ -118,53 +117,6 @@ function parseJson(content) {
   } catch {
     return null;
   }
-}
-
-// ---- deadline 本地校验（坏 deadline 比没有更害人） ----
-/** 单条 deadline 校验：主项与附项共用同一套规则；不通过返回 null */
-function normalizeDeadline(d, article) {
-  if (!d || typeof d !== 'object' || typeof d.date !== 'string') return null;
-  const date = d.date.trim();
-  const okFormat = /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date));
-  const pub = article.time ? Date.parse(String(article.time).slice(0, 10)) : 0;
-  const notPast = !pub || Date.parse(date) >= pub - 24 * 3600e3;
-  const evidence = typeof d.evidence === 'string' ? d.evidence.replace(/\s+/g, '') : '';
-  const normBody = (article.body || '').replace(/\s+/g, '');
-  const evidenceOk = evidence.length >= 3 ? normBody.includes(evidence) : true;
-  const m = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  const md = m ? `${+m[2]}月${+m[3]}日` : '';
-  const dateInBody = normBody.includes(date) || (md && normBody.includes(md));
-  if (!(okFormat && notPast && (evidenceOk || dateInBody))) return null;
-  return { item: typeof d.item === 'string' ? d.item.trim().slice(0, 40) : '', date };
-}
-
-export function validateAiResult(raw, article) {
-  const out = { summary: '', category: '其他', importance: '低', deadline: null };
-  if (typeof raw?.summary === 'string') out.summary = raw.summary.replace(/\s+/g, ' ').trim().slice(0, 60);
-  if (CATEGORIES.includes(raw?.category)) out.category = raw.category;
-  if (IMPORTANCE.includes(raw?.importance)) out.importance = raw.importance;
-  const d = raw?.deadline;
-  if (d && typeof d === 'object' && typeof d.date === 'string') {
-    const main = normalizeDeadline(d, article);
-    if (main) out.deadline = main;
-    else out.deadline_note = 'deadline 未通过校验（格式/时间/证据不符），已忽略';
-  }
-  // 附项（2026-10-20 用户反馈）：一份通知常有多条截止，主项之外的节点保留下来，**只用于文章页展示**，
-  // 不进 summary.deadlines（待办仍是一条，不把列表撑长）。
-  const extras = [];
-  const seen = new Set(out.deadline ? [out.deadline.date] : []);
-  const rawExtras = Array.isArray(raw?.deadlines_extra) ? raw.deadlines_extra.slice(0, 3) : [];
-  for (const e of rawExtras) {
-    const n = normalizeDeadline(e, article);
-    if (!n || seen.has(n.date)) continue;
-    seen.add(n.date);
-    extras.push(n);
-  }
-  if (extras.length) {
-    extras.sort((a, b) => a.date.localeCompare(b.date));
-    out.deadlines_extra = extras;
-  }
-  return out;
 }
 
 export async function enrichWithDeepseek(article, { key, model = 'deepseek-v4-flash' } = {}) {

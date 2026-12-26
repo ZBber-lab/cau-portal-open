@@ -84,8 +84,8 @@ export function ColumnView(props: {
         if (isPruned(id)) continue // 已被用户删除（管理模式）→ 隐藏
         out.push({
           id,
-          url: it.url || '',
-          title: it.title || '',
+          url: f.column_path && /^[0-9a-f]{20,}\.htm$/i.test(it.url) ? '/' + f.column_path + '/' + it.url : it.url || '',
+          title: it.title || '查看原文（列表未提供标题）',
           date: it.date || null,
           site_name: f.site_name || f.site || site,
           column_name: f.column_name || '',

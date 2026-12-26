@@ -28,7 +28,7 @@ function joinPath(...parts: string[]): string {
 export const name = 'cau-portal'
 export const inject = ['webServer', 'llm']
 
-const VERSION = '0.5.7'
+const VERSION = '0.5.8'
 
 const SYSTEM_PROMPT = `你是中国农业大学新闻处理助手。阅读给定文章，输出一个 JSON 对象（只输出 JSON，不要输出任何其他文字）。
 
@@ -45,9 +45,6 @@ JSON 格式示例：
    （3）相对表述（如"下周五""两周内"）需按文章发布时间换算成绝对日期；若年份未写明，使用文章发布时间所在年份。
    （4）deadlines_extra：除主 deadline 之外**其它明确的截止时间**，数组，最多 3 条，元素格式同 deadline，按日期升序；没有就输出 []。与主 deadline 日期相同的不要重复放进去。
    （5）若没有任何明确截止时间：deadline 输出 null，deadlines_extra 输出 []。`
-
-const CATEGORIES = ['通知', '新闻', '讲座', '竞赛', '评奖', '选课', '学术', '其他']
-const IMPORTANCE = ['高', '中', '低']
 
 function json(res: any, status: number, obj: unknown) {
   res.writeHead(status, {
@@ -253,52 +250,6 @@ function parseJson(content: string) {
   }
 }
 
-/** 单条 deadline 校验：主项与附项共用（与 tools/scraper/ai.mjs 的 normalizeDeadline 同规则） */
-function normalizeDeadline(d: any, article: { title: string; time: string; body: string }) {
-  if (!d || typeof d !== 'object' || typeof d.date !== 'string') return null
-  const date = d.date.trim()
-  const okFormat = /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date))
-  const pub = article.time ? Date.parse(String(article.time).slice(0, 10)) : 0
-  const notPast = !pub || Date.parse(date) >= pub - 24 * 3600e3
-  const evidence = typeof d.evidence === 'string' ? d.evidence.replace(/\s+/g, '') : ''
-  const normBody = (article.body || '').replace(/\s+/g, '')
-  const evidenceOk = evidence.length >= 3 ? normBody.includes(evidence) : true
-  const m = date.match(/^(\d{4})-(\d{2})-(\d{2})$/)
-  const md = m ? `${+m[2]}月${+m[3]}日` : ''
-  const dateInBody = normBody.includes(date) || (md ? normBody.includes(md) : false)
-  if (!(okFormat && notPast && (evidenceOk || dateInBody))) return null
-  return { item: typeof d.item === 'string' ? d.item.trim().slice(0, 40) : '', date }
-}
-
-/** deadline 本地校验（坏 deadline 比没有更害人；与 tools/scraper/ai.mjs 同规则） */
-function validateAiResult(raw: any, article: { title: string; time: string; body: string }) {
-  const out: any = { summary: '', category: '其他', importance: '低', deadline: null }
-  if (typeof raw?.summary === 'string') out.summary = raw.summary.replace(/\s+/g, ' ').trim().slice(0, 60)
-  if (CATEGORIES.includes(raw?.category)) out.category = raw.category
-  if (IMPORTANCE.includes(raw?.importance)) out.importance = raw.importance
-  const d = raw?.deadline
-  if (d && typeof d === 'object' && typeof d.date === 'string') {
-    const main = normalizeDeadline(d, article)
-    if (main) out.deadline = main
-    else out.deadline_note = 'deadline 未通过校验（格式/时间/证据不符），已忽略'
-  }
-  // 附项只用于文章页展示，不进 summary.deadlines（待办仍是一条）
-  const extras: any[] = []
-  const seen = new Set<string>(out.deadline ? [out.deadline.date] : [])
-  const rawExtras = Array.isArray(raw?.deadlines_extra) ? raw.deadlines_extra.slice(0, 3) : []
-  for (const e of rawExtras) {
-    const n = normalizeDeadline(e, article)
-    if (!n || seen.has(n.date)) continue
-    seen.add(n.date)
-    extras.push(n)
-  }
-  if (extras.length) {
-    extras.sort((a, b) => a.date.localeCompare(b.date))
-    out.deadlines_extra = extras
-  }
-  return out
-}
-
 async function runEnrich(llm: any, input: any) {
   const title = String(input.title ?? '').slice(0, 200)
   // 长正文取「头 2000 + 尾 1500」：截止日期几乎都写在通知末尾（见 tools/scraper/ai.mjs 的 clipBody 说明）
@@ -339,7 +290,9 @@ async function runEnrich(llm: any, input: any) {
   if (finish?.kind === 'aborted') return { ok: false, error: 'aborted' }
   const parsed = text ? parseJson(text) : null
   if (!parsed) return { ok: false, error: '模型未返回有效 JSON', raw: text.slice(0, 400) }
-  const result = validateAiResult(parsed, { title, time, body })
+  // 与邮件模块一样从安装包加载，避免引入爬虫及其密钥解析依赖。
+  const { validateAiResult } = await import(new URL('../tools/shared/ai-result.mjs', import.meta.url).href)
+  const result = validateAiResult(parsed, { title, time, body: rawBody })
   return { ok: true, provider, model, result, tokens: usage }
 }
 
